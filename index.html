@@ -1347,9 +1347,9 @@ function renderCal(){
 /* 배경 제거 강도별 임계값 (밝기 기준: 글씨만 남김) */
 /* hi = 이 밝기 이상이면 완전 투명, lo = 이 밝기 이하면 완전 불투명(진한 글씨), 사이는 그라데이션 */
 const NUKKI_LV = {
-  1: { hi: 200, lo: 120 },   // 약 (연한 선도 살림)
-  2: { hi: 175, lo: 105 },   // 보통 (기본)
-  3: { hi: 150, lo: 90  }    // 강 (진한 글씨만)
+  1: { hi: 195, lo: 135 },   // 약 (연한 선도 살림)
+  2: { hi: 178, lo: 120 },   // 보통 (기본) — 그림자 안 잡고 글씨만 진하게
+  3: { hi: 160, lo: 105 }    // 강 (진한 글씨만)
 };
 function cropAlpha(cv){
   const ctx = cv.getContext('2d');
@@ -1400,15 +1400,19 @@ function nukki(img, level){
     let a;
     if (bright >= th.hi) a = 0;
     else if (bright <= th.lo) a = 255;
-    else a = Math.round((th.hi - bright) * 255 / span);
+    else {
+      // 중간 밝기 선도 진하게: 비율을 감마 보정(제곱근)으로 부풀려 또렷하게
+      const t = (th.hi - bright) / span;      // 0~1
+      a = Math.round(Math.sqrt(t) * 255);
+    }
     alpha[p] = a;
   }
 
   // 2) 연결요소 분석 → 거대한 덩어리(종이 테두리·바닥 그림자)와 미세 노이즈 제거
   //    글씨 획은 가늘고 길어서 면적이 중간, 바닥 그림자는 면적이 매우 큼
-  const TH_ON = 70;                 // 이 알파 이상을 '덩어리'로 취급
-  const HUGE = N * 0.04;            // 전체 4% 넘으면 배경 그림자로 간주
-  const TINY = Math.max(20, Math.round(N * 0.00004)); // 아주 작은 점 노이즈
+  const TH_ON = 90;                 // 이 알파 이상을 '덩어리'로 취급 (연한 그림자 덩어리는 애초에 제외)
+  const HUGE = N * 0.02;            // 전체 2% 넘으면 배경 그림자로 간주 (더 공격적)
+  const TINY = Math.max(30, Math.round(N * 0.00008)); // 작은 점·얼룩 노이즈 제거
   const lbl = new Int32Array(N);    // 0=미방문
   const stack = new Int32Array(N);
   let cur = 0;
@@ -1436,6 +1440,21 @@ function nukki(img, level){
       if (lbl[p] && killSet.has(lbl[p])) alpha[p] = 0;
     }
   }
+
+  // 2.5) 획 두껍게 (dilate): 이웃 중 가장 진한 알파를 가져와 선을 또렷하게
+  const dil = new Uint8ClampedArray(alpha);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p = y*W + x;
+      let m = alpha[p];
+      if (x>0   && alpha[p-1] > m) m = alpha[p-1];
+      if (x<W-1 && alpha[p+1] > m) m = alpha[p+1];
+      if (y>0   && alpha[p-W] > m) m = alpha[p-W];
+      if (y<H-1 && alpha[p+W] > m) m = alpha[p+W];
+      dil[p] = m;
+    }
+  }
+  for (let p = 0; p < N; p++) alpha[p] = dil[p];
 
   // 3) 글씨 색을 진한 남색으로 통일하고 알파 적용
   for (let p = 0; p < N; p++) {
