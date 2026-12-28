@@ -1412,7 +1412,7 @@ function nukki(img, level){
   //    글씨 획은 가늘고 길어서 면적이 중간, 바닥 그림자는 면적이 매우 큼
   const TH_ON = 90;                 // 이 알파 이상을 '덩어리'로 취급 (연한 그림자 덩어리는 애초에 제외)
   const HUGE = N * 0.02;            // 전체 2% 넘으면 배경 그림자로 간주 (더 공격적)
-  const TINY = Math.max(30, Math.round(N * 0.00008)); // 작은 점·얼룩 노이즈 제거
+  const TINY = Math.max(120, Math.round(N * 0.0004)); // 작은 점·얼룩 노이즈 강하게 제거
   const lbl = new Int32Array(N);    // 0=미방문
   const stack = new Int32Array(N);
   let cur = 0;
@@ -1441,26 +1441,59 @@ function nukki(img, level){
     }
   }
 
-  // 2.5) 획 두껍게 (dilate): 이웃 중 가장 진한 알파를 가져와 선을 또렷하게
-  const dil = new Uint8ClampedArray(alpha);
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const p = y*W + x;
-      let m = alpha[p];
-      if (x>0   && alpha[p-1] > m) m = alpha[p-1];
-      if (x<W-1 && alpha[p+1] > m) m = alpha[p+1];
-      if (y>0   && alpha[p-W] > m) m = alpha[p-W];
-      if (y<H-1 && alpha[p+W] > m) m = alpha[p+W];
-      dil[p] = m;
+  // 2.5) 획 두껍게 (dilate) 2번 반복: 이웃 중 가장 진한 알파를 가져와 선을 더 또렷·두껍게
+  let dil = new Uint8ClampedArray(alpha);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const p = y*W + x;
+        let m = alpha[p];
+        if (x>0   && alpha[p-1] > m) m = alpha[p-1];
+        if (x<W-1 && alpha[p+1] > m) m = alpha[p+1];
+        if (y>0   && alpha[p-W] > m) m = alpha[p-W];
+        if (y<H-1 && alpha[p+W] > m) m = alpha[p+W];
+        dil[p] = m;
+      }
     }
+    alpha.set(dil);
   }
-  for (let p = 0; p < N; p++) alpha[p] = dil[p];
 
-  // 3) 글씨 색을 진한 남색으로 통일하고 알파 적용
+  // 2.6) 진하게 부스트: 어중간한 알파도 끌어올려 또렷하게 (연함 방지)
+  for (let p = 0; p < N; p++) {
+    let a = alpha[p];
+    if (a > 40) a = Math.min(255, Math.round(a * 1.5 + 40));  // 흐린 획도 진하게
+    else a = 0;                                                // 희미한 건 노이즈로 제거
+    alpha[p] = a;
+  }
+
+  // 2.7) 부스트 후 남은 작은 점 노이즈 2차 제거 (연결요소 재분석)
+  {
+    const lbl2 = new Int32Array(N);
+    const st2 = new Int32Array(N);
+    let c2 = 0; const kill2 = new Set();
+    const TINY2 = Math.max(200, Math.round(N * 0.0006));
+    for (let s = 0; s < N; s++) {
+      if (lbl2[s] !== 0 || alpha[s] < 80) continue;
+      c2++; let sp = 0, cnt = 0;
+      st2[sp++] = s; lbl2[s] = c2;
+      while (sp > 0) {
+        const q = st2[--sp]; cnt++;
+        const qx = q % W, qy = (q / W) | 0;
+        if (qx>0   && lbl2[q-1]===0 && alpha[q-1]>=80){lbl2[q-1]=c2;st2[sp++]=q-1;}
+        if (qx<W-1 && lbl2[q+1]===0 && alpha[q+1]>=80){lbl2[q+1]=c2;st2[sp++]=q+1;}
+        if (qy>0   && lbl2[q-W]===0 && alpha[q-W]>=80){lbl2[q-W]=c2;st2[sp++]=q-W;}
+        if (qy<H-1 && lbl2[q+W]===0 && alpha[q+W]>=80){lbl2[q+W]=c2;st2[sp++]=q+W;}
+      }
+      if (cnt < TINY2) kill2.add(c2);
+    }
+    if (kill2.size) for (let p = 0; p < N; p++) if (lbl2[p] && kill2.has(lbl2[p])) alpha[p] = 0;
+  }
+
+  // 3) 글씨 색을 진한 남색(거의 검정)으로 통일하고 알파 적용
   for (let p = 0; p < N; p++) {
     const i = p * 4, a = alpha[p];
     if (a === 0) { d[i+3] = 0; continue; }
-    d[i] = 40; d[i+1] = 45; d[i+2] = 60; d[i+3] = a;
+    d[i] = 25; d[i+1] = 30; d[i+2] = 45; d[i+3] = a;
   }
   ctx.putImageData(id, 0, 0);
   return cropAlpha(cv) || cv.toDataURL('image/png');
@@ -1666,7 +1699,9 @@ async function uploadSlot(input, who){
 /* ════════ 7. PDF 렌더 헬퍼 ════════ */
 function fitSigBox(img, x, y, w, h){
   const iw = img.width || 1, ih = img.height || 1;
-  const sc = Math.min(w / iw, h / ih);
+  // 서명을 칸에 크게 보이도록 1.35배 확대 (칸 밖으로 살짝 넘쳐도 OK — 서명은 칸보다 커야 잘 보임)
+  const BOOST = 1.35;
+  const sc = Math.min(w / iw, h / ih) * BOOST;
   const dw = iw * sc, dh = ih * sc;
   return { x: x + (w - dw) / 2, y: y + (h - dh) / 2, width: dw, height: dh };
 }
