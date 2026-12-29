@@ -1347,9 +1347,9 @@ function renderCal(){
 /* 배경 제거 강도별 임계값 (밝기 기준: 글씨만 남김) */
 /* hi = 이 밝기 이상이면 완전 투명, lo = 이 밝기 이하면 완전 불투명(진한 글씨), 사이는 그라데이션 */
 const NUKKI_LV = {
-  1: { hi: 210, lo: 140 },   // 약 (연한 펜·연필까지 살림)
-  2: { hi: 190, lo: 120 },   // 보통 (기본) — 배경만 지우고 서명 원본 보존
-  3: { hi: 165, lo: 100 }    // 강 (진한 서명만, 그림자 많을 때)
+  1: { hi: 195, lo: 125 },   // 약 (연한 펜까지 살림)
+  2: { hi: 172, lo: 108 },   // 보통 (기본) — 그림자 안 들이고 서명만
+  3: { hi: 150, lo: 92  }    // 강 (진한 서명만, 그림자 많을 때)
 };
 function cropAlpha(cv){
   const ctx = cv.getContext('2d');
@@ -1408,8 +1408,8 @@ function nukki(img, level){
 
   // 2) 연결요소 분석 → 거대한 덩어리(종이 테두리·접힘 그림자)와 미세 점 노이즈만 제거
   //    (글씨 획 자체는 건드리지 않음)
-  const TH_ON = 80;
-  const HUGE = N * 0.02;            // 전체 2% 넘는 덩어리 = 배경 그림자
+  const TH_ON = 45;                 // 연한 그림자 덩어리까지 포착해서 제거
+  const HUGE = N * 0.015;           // 전체 1.5% 넘는 덩어리 = 배경 그림자
   const TINY = Math.max(60, Math.round(N * 0.0002)); // 작은 점·얼룩
   const lbl = new Int32Array(N);
   const stack = new Int32Array(N);
@@ -1437,9 +1437,22 @@ function nukki(img, level){
     }
   }
 
-  // 3) 알파만 적용 — 색(RGB)은 원본 펜 색 그대로 둔다 (변형 없음)
+  // 3) 알파 적용 + 농도만 보강 (모양·굵기는 그대로, 연한 펜을 또렷하게만)
   for (let p = 0; p < N; p++) {
-    d[p * 4 + 3] = alpha[p];
+    const i = p * 4;
+    let a = alpha[p];
+    if (a === 0) { d[i+3] = 0; continue; }
+    // 알파를 살짝 끌어올려 연한 서명도 또렷하게 (획을 넓히지 않음 — 농도만)
+    a = Math.min(255, Math.round(a * 1.25 + 20));
+    // 펜 색이 연하면 살짝 진하게 (어둡게). 원래 색조는 유지하되 명도만 낮춤
+    const avg = (d[i] + d[i+1] + d[i+2]) / 3;
+    if (avg > 70) {               // 너무 연한 선이면
+      const k = 0.6;              // 60%만큼 어둡게
+      d[i]   = Math.round(d[i]   * k);
+      d[i+1] = Math.round(d[i+1] * k);
+      d[i+2] = Math.round(d[i+2] * k);
+    }
+    d[i+3] = a;
   }
   ctx.putImageData(id, 0, 0);
   return cropAlpha(cv) || cv.toDataURL('image/png');
@@ -1645,8 +1658,10 @@ async function uploadSlot(input, who){
 /* ════════ 7. PDF 렌더 헬퍼 ════════ */
 function fitSigBox(img, x, y, w, h){
   const iw = img.width || 1, ih = img.height || 1;
-  // 서명을 칸에 꽉 차게 (비율 유지, 칸 안에 온전히 들어가도록 1.0배)
-  const sc = Math.min(w / iw, h / ih);
+  // 서명 모양은 원본 그대로(비율 유지). 칸이 작아 잘 안 보이므로 중앙 기준으로 1.5배 키워
+  // 칸을 살짝 넘겨 크게 그린다 (서명 왜곡 아님 — 그냥 확대).
+  const BOOST = 1.5;
+  const sc = Math.min(w / iw, h / ih) * BOOST;
   const dw = iw * sc, dh = ih * sc;
   return { x: x + (w - dw) / 2, y: y + (h - dh) / 2, width: dw, height: dh };
 }
