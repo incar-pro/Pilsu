@@ -1390,19 +1390,52 @@ function nukki(img, level){
   const d = id.data;
   const N = W * H;
 
-  // ★ 원칙: 서명 원본(펜 색·굵기·모양)은 손대지 않는다. 배경(종이·그림자)만 투명하게.
-  //    → 획을 두껍게/색을 바꾸지 않음. 고객이 쓴 그대로 보존.
+  // ★ 원칙: 어떤 펜·조명·밝기로 찍어도 "서명 안 한 것처럼" 안 보이게, 항상 진하게.
+  //    고정 임계값은 연한 펜·어두운 사진에서 글씨가 날아가므로,
+  //    사진마다 밝기 분포를 분석해 글씨/배경 경계를 자동으로 찾는다(적응형).
 
-  // 1) 밝기 기준으로 '배경일 확률' 알파 계산 (글씨=어두움=유지, 종이/그림자=밝음=투명)
-  const alpha = new Uint8ClampedArray(N);
-  const span = th.hi - th.lo;
+  // 1-a) 밝기 히스토그램 작성
+  const hist = new Float64Array(256);
+  const bright = new Uint8ClampedArray(N);
   for (let p = 0; p < N; p++) {
     const i = p * 4;
-    const bright = (d[i] + d[i+1] + d[i+2]) / 3;
+    const bv = ((d[i] + d[i+1] + d[i+2]) / 3) | 0;
+    bright[p] = bv; hist[bv]++;
+  }
+
+  // 1-b) Otsu 임계값 자동 계산 (글씨=어두운 쪽, 배경=밝은 쪽을 가르는 최적 경계)
+  let total = N, sum = 0;
+  for (let t = 0; t < 256; t++) sum += t * hist[t];
+  let sumB = 0, wB = 0, maxVar = -1, otsu = 128;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t]; if (wB === 0) continue;
+    const wF = total - wB; if (wF === 0) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB, mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > maxVar) { maxVar = between; otsu = t; }
+  }
+
+  // 1-c) 배경(가장 밝은 영역) 평균 밝기 추정 — 종이색
+  let bgSum = 0, bgCnt = 0;
+  for (let t = Math.min(255, otsu + 20); t < 256; t++) { bgSum += t * hist[t]; bgCnt += hist[t]; }
+  const bgBright = bgCnt ? bgSum / bgCnt : 240;
+
+  // 1-d) 임계값 설정: level로 민감도 조절
+  //      글씨로 인정할 상한(hi)은 'otsu와 배경 사이' — 연한 글씨도 잡되 종이는 뺌
+  //      강도(level)가 셀수록 경계를 배경 쪽으로 올려 더 많이 글씨로 인정
+  const K = { 1: 0.78, 2: 0.62, 3: 0.45 }[level] || 0.62;  // 배경까지 가까이 갈수록 민감
+  const hi = Math.round(otsu + (bgBright - otsu) * K);     // 이 밝기 이상 = 배경(투명)
+  const lo = Math.round(otsu * 0.55);                       // 이 밝기 이하 = 확실한 글씨
+  const span = Math.max(1, hi - lo);
+
+  const alpha = new Uint8ClampedArray(N);
+  for (let p = 0; p < N; p++) {
+    const bv = bright[p];
     let a;
-    if (bright >= th.hi) a = 0;          // 밝으면 배경 → 투명
-    else if (bright <= th.lo) a = 255;   // 어두우면 글씨 → 그대로
-    else a = Math.round((th.hi - bright) * 255 / span); // 경계는 선형(원본 농담 보존)
+    if (bv >= hi) a = 0;
+    else if (bv <= lo) a = 255;
+    else a = Math.round((hi - bv) * 255 / span);
     alpha[p] = a;
   }
 
@@ -1437,22 +1470,31 @@ function nukki(img, level){
     }
   }
 
-  // 3) 알파 적용 + 농도만 보강 (모양·굵기는 그대로, 연한 펜을 또렷하게만)
+  // 2.4) 알파 이진화: 반투명(흐린) 획을 '있음/없음'으로 딱 나눔
+  //      → 축소(LANCZOS)해도 회색으로 바래지 않고 진하게 남음
+  for (let p = 0; p < N; p++) {
+    alpha[p] = alpha[p] >= 60 ? 255 : 0;
+  }
+
+  // 2.5) 획 두껍게 (dilate) 2겹: 서명칸이 작아 축소돼도 획이 살아남게
+  for (let pass = 0; pass < 2; pass++) {
+    const dil = new Uint8ClampedArray(alpha);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const p = y*W + x;
+        if (alpha[p] === 255) { dil[p] = 255; continue; }
+        if ((x>0 && alpha[p-1]===255) || (x<W-1 && alpha[p+1]===255) ||
+            (y>0 && alpha[p-W]===255) || (y<H-1 && alpha[p+W]===255)) dil[p] = 255;
+      }
+    }
+    alpha.set(dil);
+  }
+
+  // 3) 색을 진한 먹색으로, 알파는 불투명(255)으로 — 작은 칸에서도 또렷·진하게
   for (let p = 0; p < N; p++) {
     const i = p * 4;
-    let a = alpha[p];
-    if (a === 0) { d[i+3] = 0; continue; }
-    // 알파를 살짝 끌어올려 연한 서명도 또렷하게 (획을 넓히지 않음 — 농도만)
-    a = Math.min(255, Math.round(a * 1.25 + 20));
-    // 펜 색이 연하면 살짝 진하게 (어둡게). 원래 색조는 유지하되 명도만 낮춤
-    const avg = (d[i] + d[i+1] + d[i+2]) / 3;
-    if (avg > 70) {               // 너무 연한 선이면
-      const k = 0.6;              // 60%만큼 어둡게
-      d[i]   = Math.round(d[i]   * k);
-      d[i+1] = Math.round(d[i+1] * k);
-      d[i+2] = Math.round(d[i+2] * k);
-    }
-    d[i+3] = a;
+    if (alpha[p] === 0) { d[i+3] = 0; continue; }
+    d[i] = 18; d[i+1] = 20; d[i+2] = 28; d[i+3] = 255;
   }
   ctx.putImageData(id, 0, 0);
   return cropAlpha(cv) || cv.toDataURL('image/png');
@@ -1660,7 +1702,7 @@ function fitSigBox(img, x, y, w, h){
   const iw = img.width || 1, ih = img.height || 1;
   // 서명 모양은 원본 그대로(비율 유지). 칸이 작아 잘 안 보이므로 중앙 기준으로 1.5배 키워
   // 칸을 살짝 넘겨 크게 그린다 (서명 왜곡 아님 — 그냥 확대).
-  const BOOST = 1.5;
+  const BOOST = 1.7;
   const sc = Math.min(w / iw, h / ih) * BOOST;
   const dw = iw * sc, dh = ih * sc;
   return { x: x + (w - dw) / 2, y: y + (h - dh) / 2, width: dw, height: dh };
